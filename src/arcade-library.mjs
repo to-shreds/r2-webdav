@@ -1,0 +1,71 @@
+// Private read-only Arcade API. No WebDAV credentials or write methods here.
+export const LIBRARY_ROUTE = '/__arcade_library/v1/';
+const ORIGIN = 'https://to-shreds.github.io';
+const PREFIXES = Object.freeze({roms:'ROMs/',comics:'Comics/',books:'Books/'});
+const ROM_FORMATS = Object.freeze({
+  n64:'z64 n64 v64 zip 7z',nes:'nes fds unf unif zip 7z',snes:'sfc smc fig swc zip 7z',
+  gb:'gb dmg zip 7z',gameboy:'gb dmg zip 7z',gbc:'gbc cgb zip 7z',gameboycolor:'gbc cgb zip 7z',
+  gba:'gba agb zip 7z',gameboyadvance:'gba agb zip 7z',genesis:'md gen smd bin zip 7z',
+  megadrive:'md gen smd bin zip 7z',segamd:'md gen smd bin zip 7z',psx:'chd pbp iso img zip 7z',
+  ps1:'chd pbp iso img zip 7z',playstation:'chd pbp iso img zip 7z',nds:'nds zip 7z',nintendods:'nds zip 7z',
+  psp:'iso cso pbp zip 7z',atari:'a26 bin zip 7z',atari2600:'a26 bin zip 7z',arcade:'zip 7z',mame:'zip 7z',dos:'zip dosz iso'
+});
+export function allowedKey(key,collection) {
+  if(typeof key!=='string'||key.length>1024||/[\u0000-\u001f\u007f\\]/.test(key))return false;
+  const parts=key.split('/');
+  if(parts.some(p=>!p||p.startsWith('.')))return false;
+  const ext=/\.([^.]+)$/.exec(parts.at(-1))?.[1].toLowerCase();
+  if(collection==='roms' && parts[0]==='ROMs' && parts.length>=3){
+    const folder=parts[1].toLowerCase();
+    return Object.hasOwn(ROM_FORMATS,folder)&&ROM_FORMATS[folder].split(' ').includes(ext);
+  }
+  return (collection==='comics'||collection==='books')&&key.startsWith(PREFIXES[collection])&&['cbz','pdf'].includes(ext);
+}
+function collectionFor(key){return Object.keys(PREFIXES).find(c=>allowedKey(key,c));}
+function validToken(token){return typeof token==='string'&&/^[A-Za-z0-9_-]{32,128}$/.test(token);}
+function equal(a,b){
+  if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;
+  let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;
+}
+function response(body,status=200,headers={}){
+  return new Response(body,{status,headers:{'Access-Control-Allow-Origin':ORIGIN,
+    'Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'Authorization, If-Match',
+    'Access-Control-Expose-Headers':'Content-Length, ETag','Vary':'Origin',
+    'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...headers}});
+}
+function json(data,status=200){return response(JSON.stringify(data),status,{'Content-Type':'application/json; charset=utf-8'});}
+export async function handleArcadeLibrary(request,env){
+  const url=new URL(request.url),origin=request.headers.get('Origin');
+  if(origin&&origin!==ORIGIN)return response('Origin not allowed',403);
+  if(request.method==='OPTIONS')return response(null,204);
+  if(request.method!=='GET')return response('Read-only library',405,{Allow:'GET, OPTIONS'});
+  const token=env.ARCADE_READ_TOKEN;
+  if(!validToken(token)||token===env.PASSWORD||token===env.USERNAME)return response('Library access is not configured',503);
+  if(!equal(request.headers.get('Authorization'),'Bearer '+token))return response('Unauthorized',401);
+  const action=url.pathname.slice(LIBRARY_ROUTE.length);
+  if(action==='list'){
+    const collection=url.searchParams.get('collection');
+    if(!Object.hasOwn(PREFIXES,collection))return response('Unknown collection',400);
+    const cursor=url.searchParams.get('cursor')||undefined;
+    if(cursor&&cursor.length>4096)return response('Invalid cursor',400);
+    const result=await env.bucket.list({prefix:PREFIXES[collection],cursor,limit:250,include:['customMetadata']});
+    const objects=result.objects.filter(o=>o.customMetadata?.resourcetype!=='<collection />'&&allowedKey(o.key,collection)&&Number.isSafeInteger(o.size)&&o.size>0)
+      .map(o=>({key:o.key,size:o.size,etag:o.etag,version:o.version}));
+    return json({version:1,objects,cursor:result.truncated?result.cursor:null});
+  }
+  if(action==='file'){
+    const key=url.searchParams.get('key'),collection=collectionFor(key);
+    if(!collection)return response('File not available in the library',404);
+    const etag=request.headers.get('If-Match'),version=url.searchParams.get('version');
+    if(!etag||!/^"[A-Za-z0-9_-]{1,128}"$/.test(etag)||!version||version.length>256)return response('Refresh the library before downloading',428);
+    const object=await env.bucket.get(key,{onlyIf:new Headers({'If-Match':etag})});
+    if(!object)return response('File not found',404);
+    if(!('body' in object)||object.version!==version||object.httpEtag!==etag||object.customMetadata?.resourcetype==='<collection />'){
+      if('body' in object)await object.body.cancel();
+      return response('File changed; refresh the library',412);
+    }
+    // R2 streams the object. Never buffer a full book in Worker memory.
+    return response(object.body,200,{'Content-Type':'application/octet-stream','Content-Length':String(object.size),'ETag':object.httpEtag});
+  }
+  return response('Not Found',404);
+}
