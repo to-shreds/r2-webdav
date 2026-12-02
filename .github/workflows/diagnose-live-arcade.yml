@@ -33,6 +33,13 @@ jobs:
               try:
                   status, h, body = request(base + path, method, headers)
                   print(label, 'HTTP', status, 'basic_challenge=', 'basic' in h.get('WWW-Authenticate','').lower(), 'cors=', h.get('Access-Control-Allow-Origin',''), 'methods=', h.get('Access-Control-Allow-Methods',''))
+                  if status >= 400:
+                      print('server=',h.get('Server',''),'cf_ray=',bool(h.get('CF-Ray')),'content_type=',h.get('Content-Type',''),'proxy=',h.get('X-Mitmproxy-Blocked-Reason',''))
+                      error_text=body.decode('utf-8','replace').lower()
+                      signatures=['error 1016','error 1000','error 1020','error 1101','error 1033','error 1001','cloudflare access','access denied','forbidden','blocked by','workers.dev','not found','network policy','roblox','webdav']
+                      print('error signatures=',[sig for sig in signatures if sig in error_text])
+                      if status==403 and 'text/plain' in h.get('Content-Type',''):
+                          print('403 text=',body[:200].decode('utf-8','replace'))
                   if label == 'read route':
                       print('known_response=', 'unauthorized' if body.strip() == b'Unauthorized' else 'not_configured' if body.strip() == b'Library access is not configured' else 'other')
               except Exception as e:
