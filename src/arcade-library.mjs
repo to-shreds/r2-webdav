@@ -22,7 +22,15 @@ export function allowedKey(key,collection) {
   return (collection==='comics'||collection==='books')&&key.startsWith(PREFIXES[collection])&&['cbz','pdf'].includes(ext);
 }
 function collectionFor(key){return Object.keys(PREFIXES).find(c=>allowedKey(key,c));}
-function validToken(token){return typeof token==='string'&&/^[A-Za-z0-9_-]{32,128}$/.test(token);}
+// Preserve the legacy bearer format for simple keys; encode arbitrary UTF-8 keys
+// for safe HTTP header transport, including spaces and punctuation.
+function keyAuthorization(key){
+  if(/^[A-Za-z0-9_-]+$/.test(key))return 'Bearer '+key;
+  const bytes=new TextEncoder().encode(key);let binary='';
+  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return 'ArcadeKey '+btoa(binary);
+}
+function validToken(token){return typeof token==='string'&&token.length>0;}
 function equal(a,b){
   if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;
   let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;
@@ -41,7 +49,7 @@ export async function handleArcadeLibrary(request,env){
   if(request.method!=='GET')return response('Read-only library',405,{Allow:'GET, OPTIONS'});
   const token=env.ARCADE_READ_TOKEN;
   if(!validToken(token)||token===env.PASSWORD||token===env.USERNAME)return response('Library access is not configured',503);
-  if(!equal(request.headers.get('Authorization'),'Bearer '+token))return response('Unauthorized',401);
+  if(!equal(request.headers.get('Authorization'),keyAuthorization(token)))return response('Unauthorized',401);
   const action=url.pathname.slice(LIBRARY_ROUTE.length);
   if(action==='list'){
     const collection=url.searchParams.get('collection');
