@@ -28,6 +28,7 @@ jobs:
           for label, path, method, headers in [
               ('root', '/', 'GET', {}),
               ('read route', '/__arcade_library/v1/list?collection=roms', 'GET', {'Origin': origin}),
+              ('layout unauthorized', '/__arcade_library/v1/layout', 'GET', {'Origin': origin}),
               ('invalid scheme probe', '/__arcade_library/v1/list?collection=roms', 'GET', {'Origin': origin, 'Authorization': 'Diagnostic invalid'}),
               ('read route preflight', '/__arcade_library/v1/list?collection=roms', 'OPTIONS', {'Origin': origin, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization'}),
           ]:
@@ -51,7 +52,7 @@ jobs:
                   status, h, data = request(origin + '/arcade/' + path + '?r2diagnostic=1')
                   print('Pages', path, 'HTTP', status)
                   if path == 'storage-check.html' and status == 200:
-                      print('independent diagnostic code=', b'Diagnostic revision 2' in data and b'X-Arcade-Auth-Result' in data)
+                      print('independent diagnostic code=', b'Diagnostic revision 3' in data and b'scanLayout' in data)
                   if path == 'offline-manifest.json' and status == 200:
                       print('manifest version=', json.loads(data).get('version'))
                   if path.endswith('.mjs') and status == 200:
