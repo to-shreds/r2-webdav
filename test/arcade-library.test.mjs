@@ -45,7 +45,7 @@ test('diagnostic response distinguishes missing and mismatched headers without s
  for(const [auth,result] of [['','missing-header'],['Bearer invalid','key-rejected'],['Basic abc','key-rejected']]){
   const response=await list(auth);assert.equal(response.status,401);
   assert.equal(response.headers.get('X-Arcade-Auth-Result'),result);
-  assert.equal(response.headers.get('X-Arcade-Revision'),'r2-auth-check-1');
+  assert.equal(response.headers.get('X-Arcade-Revision'),'r2-layout-check-1');
   assert.match(response.headers.get('Access-Control-Expose-Headers'),/X-Arcade-Auth-Result/);
   assert.equal(await response.text(),'Unauthorized');
  }
@@ -54,4 +54,33 @@ test('diagnostic response distinguishes missing and mismatched headers without s
  }
  const denied=await handleArcadeLibrary(req('list',{collection:'comics'},{Authorization:'Bearer invalid'}),{...env,ARCADE_READ_TOKEN:''});
  assert.equal(denied.status,503);assert.equal(denied.headers.get('X-Arcade-Auth-Result'),'not-configured');
+});
+
+test('authenticated folder diagnostic reports exclusions and cursor without exposing file names',async()=>{
+ const files=[
+  {key:'ROMs/N64/game.z64',size:500},
+  {key:'roms/N64/other.z64',size:100},
+  {key:'ROMs/Nintendo 64/another.n64',size:100},
+  {key:'ROMs/NES/game.rar',size:200},
+  {key:'ROMs/N64/empty.z64',size:0},
+  {key:'ROMs/N64',size:0,customMetadata:{resourcetype:'<collection />'}},
+  {key:'ROMs/flat.z64',size:5},
+  {key:'Other/private.txt',size:10},
+  {key:'Nested/ROMs/GBA/game.gba',size:99}
+ ];
+ let reads=0;
+ const fixture={...env,bucket:{list:async(options)=>{reads++;assert.equal(options.cursor,'next');return {objects:files,truncated:true,cursor:'more'}},get:()=>assert.fail('diagnostic must not read bodies')}};
+ const call=(headers={},method='GET')=>handleArcadeLibrary(req('layout',{cursor:'next'},headers,method),fixture);
+ assert.equal((await call({Authorization:''})).status,401);assert.equal(reads,0);
+ assert.equal((await call({},'POST')).status,405);assert.equal(reads,0);
+ const response=await call();assert.equal(response.status,200);assert.equal(response.headers.get('X-Arcade-Revision'),'r2-layout-check-1');
+ const body=await response.json();assert.equal(reads,1);assert.equal(body.cursor,'more');assert.equal(body.files,8);assert.equal(body.markers,1);assert.equal(body.unrelated,1);
+ const byPath=Object.fromEntries(body.folders.map(g=>[g.path,g]));
+ assert.equal(byPath['ROMs/N64'].eligible,1);assert.equal(byPath['ROMs/N64'].markers,1);assert.equal(byPath['ROMs/N64'].excluded['empty file'],1);
+ assert.equal(byPath['roms/N64'].excluded['outside exact ROMs/ prefix'],1);
+ assert.equal(byPath['ROMs/Nintendo 64'].excluded['unrecognized console folder'],1);
+ assert.equal(byPath['ROMs/NES'].excluded['unsupported extension for console'],1);
+ assert.equal(byPath['ROMs'].excluded['missing console folder'],1);
+ assert.equal(byPath['Nested/ROMs/GBA'].excluded['outside exact ROMs/ prefix'],1);
+ assert.ok(!JSON.stringify(body).includes('private.txt'));assert.ok(!JSON.stringify(body).includes('game.z64'));
 });

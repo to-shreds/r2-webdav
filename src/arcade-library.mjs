@@ -22,6 +22,45 @@ export function allowedKey(key,collection) {
   return (collection==='comics'||collection==='books')&&key.startsWith(PREFIXES[collection])&&['cbz','pdf'].includes(ext);
 }
 function collectionFor(key){return Object.keys(PREFIXES).find(c=>allowedKey(key,c));}
+// A bounded metadata-only view of possible ROM folders, not file names.
+// Keep the normal catalog and file access rules unchanged.
+const ROM_EXTENSIONS = new Set(Object.values(ROM_FORMATS).flatMap(v=>v.split(' ')));
+function folderHint(value){
+  const normalized=value.toLowerCase().replace(/[ _-]/g,'');
+  return normalized==='roms'||normalized==='rom'||Object.hasOwn(ROM_FORMATS,normalized)||['nintendo64','nintendoentertainmentsystem','supernintendo','segagenesis','playstation1','playstationportable','msdos'].includes(normalized);
+}
+function inspectRomLayout(objects){
+  const folders=new Map();
+  let files=0,markers=0,unrelated=0;
+  for(const o of objects){
+    if(typeof o.key!=='string')continue;
+    const marker=o.customMetadata?.resourcetype==='<collection />'||o.key.endsWith('/');
+    const parts=o.key.replace(/\/$/,'').split('/');
+    const parent=marker?parts:parts.slice(0,-1);
+    const ext=marker?'':(/\.([^.\/]+)$/.exec(parts.at(-1))?.[1]||'').toLowerCase();
+    if(marker)markers++;else files++;
+    if(!parent.some(folderHint)&&!ROM_EXTENSIONS.has(ext)){if(!marker)unrelated++;continue;}
+    const path=parent.slice(0,3).join('/')+(parent.length>3?'/…':'')||'(bucket root)';
+    let group=folders.get(path);
+    if(!group){group={path,markers:0,files:0,eligible:0,excluded:Object.create(null),extensions:Object.create(null)};folders.set(path,group);}
+    if(marker){group.markers++;continue;}
+    group.files++;
+    const safeExt=/^[a-z0-9]{1,16}$/.test(ext)?ext:'(other or none)';
+    group.extensions[safeExt]=(group.extensions[safeExt]||0)+1;
+    let reason;
+    if(!Number.isSafeInteger(o.size)||o.size<=0)reason='empty file';
+    else if(parts[0]!=='ROMs')reason='outside exact ROMs/ prefix';
+    else if(parts.length<3)reason='missing console folder';
+    else if(!Object.hasOwn(ROM_FORMATS,parts[1].toLowerCase()))reason='unrecognized console folder';
+    else if(!ROM_FORMATS[parts[1].toLowerCase()].split(' ').includes(ext))reason='unsupported extension for console';
+    else if(!allowedKey(o.key,'roms'))reason='invalid or hidden path';
+    else if(parts.at(-1).length>255)reason='filename too long for client';
+    else group.eligible++;
+    if(reason)group.excluded[reason]=(group.excluded[reason]||0)+1;
+  }
+  return {files,markers,unrelated,folders:[...folders.values()]};
+}
+
 // Preserve the legacy bearer format for simple keys; encode arbitrary UTF-8 keys
 // for safe HTTP header transport, including spaces and punctuation.
 function encodedAuthorization(key){
@@ -48,7 +87,7 @@ function response(body,status=200,headers={}){
   return new Response(body,{status,headers:{'Access-Control-Allow-Origin':ORIGIN,
     'Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'Authorization, If-Match',
     'Access-Control-Expose-Headers':'Content-Length, ETag, X-Arcade-Auth-Result, X-Arcade-Revision, CF-Ray','Vary':'Origin',
-    'X-Arcade-Revision':'r2-auth-check-1',
+    'X-Arcade-Revision':'r2-layout-check-1',
     'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...headers}});
 }
 function json(data,status=200){return response(JSON.stringify(data),status,{'Content-Type':'application/json; charset=utf-8'});}
@@ -63,6 +102,12 @@ export async function handleArcadeLibrary(request,env){
   if(!auth)return response('Unauthorized',401,{'X-Arcade-Auth-Result':'missing-header'});
   if(!matchesAuthorization(auth,token))return response('Unauthorized',401,{'X-Arcade-Auth-Result':'key-rejected'});
   const action=url.pathname.slice(LIBRARY_ROUTE.length);
+  if(action==='layout'){
+    const cursor=url.searchParams.get('cursor')||undefined;
+    if(cursor&&cursor.length>4096)return response('Invalid cursor',400);
+    const result=await env.bucket.list({limit:500,cursor,include:['customMetadata']});
+    return json({version:1,...inspectRomLayout(result.objects),cursor:result.truncated?result.cursor:null});
+  }
   if(action==='list'){
     const collection=url.searchParams.get('collection');
     if(!Object.hasOwn(PREFIXES,collection))return response('Unknown collection',400);
