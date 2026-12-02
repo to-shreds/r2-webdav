@@ -39,3 +39,19 @@ test('nonempty keys of any length and characters authenticate exactly',async()=>
   assert.equal((await handleArcadeLibrary(req('list',{collection:'comics'}),{...env,ARCADE_READ_TOKEN:invalid})).status,503);
  }
 });
+
+test('diagnostic response distinguishes missing and mismatched headers without secret exposure',async()=>{
+ const list=auth=>handleArcadeLibrary(req('list',{collection:'comics'},{Authorization:auth}),env);
+ for(const [auth,result] of [['','missing-header'],['Bearer invalid','key-rejected'],['Basic abc','key-rejected']]){
+  const response=await list(auth);assert.equal(response.status,401);
+  assert.equal(response.headers.get('X-Arcade-Auth-Result'),result);
+  assert.equal(response.headers.get('X-Arcade-Revision'),'r2-auth-check-1');
+  assert.match(response.headers.get('Access-Control-Expose-Headers'),/X-Arcade-Auth-Result/);
+  assert.equal(await response.text(),'Unauthorized');
+ }
+ for(const auth of ['Bearer '+token,'bearer '+token,'ArcadeKey '+Buffer.from(token,'utf8').toString('base64')]){
+  assert.equal((await list(auth)).status,200);
+ }
+ const denied=await handleArcadeLibrary(req('list',{collection:'comics'},{Authorization:'Bearer invalid'}),{...env,ARCADE_READ_TOKEN:''});
+ assert.equal(denied.status,503);assert.equal(denied.headers.get('X-Arcade-Auth-Result'),'not-configured');
+});
