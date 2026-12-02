@@ -9,6 +9,7 @@
  */
 
 import { DOMParser } from '@xmldom/xmldom';
+import { LIBRARY_ROUTE, handleArcadeLibrary } from './arcade-library.mjs';
 
 export interface Env {
 	// Example binding to R2. Learn more at https://developers.cloudflare.com/workers/runtime-apis/r2/
@@ -17,6 +18,7 @@ export interface Env {
 	// Variables defined in the "Environment Variables" section of the Wrangler CLI or dashboard
 	USERNAME: string;
 	PASSWORD: string;
+	ARCADE_READ_TOKEN?: string;
 }
 
 async function* listAll(bucket: R2Bucket, prefix: string, isRecursive: boolean = false) {
@@ -1598,6 +1600,9 @@ function is_authorized(authorization_header: string, username: string, password:
 
 export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+		if (new URL(request.url).pathname.startsWith(LIBRARY_ROUTE)) {
+			return handleArcadeLibrary(request, env);
+		}
 		const { bucket } = env;
 
 		// Fail closed until both runtime secrets are configured.
