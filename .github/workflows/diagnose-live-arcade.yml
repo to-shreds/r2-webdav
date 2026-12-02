@@ -52,11 +52,11 @@ jobs:
                   status, h, data = request(origin + '/arcade/' + path + '?r2diagnostic=1')
                   print('Pages', path, 'HTTP', status)
                   if path == 'storage-check.html' and status == 200:
-                      print('independent diagnostic code=', b'Diagnostic revision 3' in data and b'scanLayout' in data)
+                      print('independent diagnostic code=', b'Diagnostic revision 4' in data and b'scanLayout' in data)
                   if path == 'offline-manifest.json' and status == 200:
                       print('manifest version=', json.loads(data).get('version'))
                   if path.endswith('.mjs') and status == 200:
-                      print('flexible key code=', b'ArcadeKey ' in data, 'old restriction=', b'{32,128}' in data)
+                      print('flexible key code=', b'ArcadeKey ' in data, 'mixed-case ROM classifier=', b'privateRomSystem' in data and b'segaroms' in data)
               except Exception as e:
                   print('Pages', path, 'failed', type(e).__name__, str(e))
           PY
