@@ -44,10 +44,12 @@ jobs:
                       print('known_response=', 'unauthorized' if body.strip() == b'Unauthorized' else 'not_configured' if body.strip() == b'Library access is not configured' else 'other')
               except Exception as e:
                   print(label, 'failed', type(e).__name__, str(e))
-          for path in ['offline-manifest.json', 'retro/r2-library.mjs']:
+          for path in ['offline-manifest.json', 'retro/r2-library.mjs', 'storage-check.html']:
               try:
                   status, h, data = request(origin + '/arcade/' + path + '?r2diagnostic=1')
                   print('Pages', path, 'HTTP', status)
+                  if path == 'storage-check.html' and status == 200:
+                      print('independent diagnostic code=', b'Private storage connection check' in data and b'form-action' in data)
                   if path == 'offline-manifest.json' and status == 200:
                       print('manifest version=', json.loads(data).get('version'))
                   if path.endswith('.mjs') and status == 200:
