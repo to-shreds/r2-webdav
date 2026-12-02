@@ -28,11 +28,13 @@ jobs:
           for label, path, method, headers in [
               ('root', '/', 'GET', {}),
               ('read route', '/__arcade_library/v1/list?collection=roms', 'GET', {'Origin': origin}),
+              ('invalid scheme probe', '/__arcade_library/v1/list?collection=roms', 'GET', {'Origin': origin, 'Authorization': 'Diagnostic invalid'}),
               ('read route preflight', '/__arcade_library/v1/list?collection=roms', 'OPTIONS', {'Origin': origin, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization'}),
           ]:
               try:
                   status, h, body = request(base + path, method, headers)
                   print(label, 'HTTP', status, 'basic_challenge=', 'basic' in h.get('WWW-Authenticate','').lower(), 'cors=', h.get('Access-Control-Allow-Origin',''), 'methods=', h.get('Access-Control-Allow-Methods',''))
+                  print('revision=', h.get('X-Arcade-Revision',''), 'auth_result=', h.get('X-Arcade-Auth-Result',''))
                   if status >= 400:
                       print('server=',h.get('Server',''),'cf_ray=',bool(h.get('CF-Ray')),'content_type=',h.get('Content-Type',''),'proxy=',h.get('X-Mitmproxy-Blocked-Reason',''))
                       error_text=body.decode('utf-8','replace').lower()
@@ -49,7 +51,7 @@ jobs:
                   status, h, data = request(origin + '/arcade/' + path + '?r2diagnostic=1')
                   print('Pages', path, 'HTTP', status)
                   if path == 'storage-check.html' and status == 200:
-                      print('independent diagnostic code=', b'Private storage connection check' in data and b'form-action' in data)
+                      print('independent diagnostic code=', b'Diagnostic revision 2' in data and b'X-Arcade-Auth-Result' in data)
                   if path == 'offline-manifest.json' and status == 200:
                       print('manifest version=', json.loads(data).get('version'))
                   if path.endswith('.mjs') and status == 200:
