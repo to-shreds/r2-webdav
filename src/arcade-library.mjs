@@ -24,8 +24,7 @@ export function allowedKey(key,collection) {
 function collectionFor(key){return Object.keys(PREFIXES).find(c=>allowedKey(key,c));}
 // Preserve the legacy bearer format for simple keys; encode arbitrary UTF-8 keys
 // for safe HTTP header transport, including spaces and punctuation.
-function keyAuthorization(key){
-  if(/^[A-Za-z0-9_-]+$/.test(key))return 'Bearer '+key;
+function encodedAuthorization(key){
   const bytes=new TextEncoder().encode(key);let binary='';
   for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
   return 'ArcadeKey '+btoa(binary);
@@ -35,10 +34,21 @@ function equal(a,b){
   if(typeof a!=='string'||typeof b!=='string'||a.length!==b.length)return false;
   let n=0;for(let i=0;i<a.length;i++)n|=a.charCodeAt(i)^b.charCodeAt(i);return n===0;
 }
+// Accept either supported wire format for simple keys, without changing the secret.
+function matchesAuthorization(header,key){
+  if(typeof header!=='string')return false;
+  const space=header.indexOf(' ');
+  if(space<1)return false;
+  const scheme=header.slice(0,space).toLowerCase(), value=header.slice(space+1);
+  if(scheme==='arcadekey')return equal('ArcadeKey '+value,encodedAuthorization(key));
+  if(scheme==='bearer'&&/^[A-Za-z0-9_-]+$/.test(key))return equal(value,key);
+  return false;
+}
 function response(body,status=200,headers={}){
   return new Response(body,{status,headers:{'Access-Control-Allow-Origin':ORIGIN,
     'Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'Authorization, If-Match',
-    'Access-Control-Expose-Headers':'Content-Length, ETag','Vary':'Origin',
+    'Access-Control-Expose-Headers':'Content-Length, ETag, X-Arcade-Auth-Result, X-Arcade-Revision, CF-Ray','Vary':'Origin',
+    'X-Arcade-Revision':'r2-auth-check-1',
     'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...headers}});
 }
 function json(data,status=200){return response(JSON.stringify(data),status,{'Content-Type':'application/json; charset=utf-8'});}
@@ -48,8 +58,10 @@ export async function handleArcadeLibrary(request,env){
   if(request.method==='OPTIONS')return response(null,204);
   if(request.method!=='GET')return response('Read-only library',405,{Allow:'GET, OPTIONS'});
   const token=env.ARCADE_READ_TOKEN;
-  if(!validToken(token)||token===env.PASSWORD||token===env.USERNAME)return response('Library access is not configured',503);
-  if(!equal(request.headers.get('Authorization'),keyAuthorization(token)))return response('Unauthorized',401);
+  if(!validToken(token)||token===env.PASSWORD||token===env.USERNAME)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});
+  const auth=request.headers.get('Authorization');
+  if(!auth)return response('Unauthorized',401,{'X-Arcade-Auth-Result':'missing-header'});
+  if(!matchesAuthorization(auth,token))return response('Unauthorized',401,{'X-Arcade-Auth-Result':'key-rejected'});
   const action=url.pathname.slice(LIBRARY_ROUTE.length);
   if(action==='list'){
     const collection=url.searchParams.get('collection');
