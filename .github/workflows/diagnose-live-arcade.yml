@@ -11,7 +11,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Probe public endpoints without credentials
+      - name: Verify flexible layout publication without credentials
         shell: bash
         run: |
           python - <<'PY'
