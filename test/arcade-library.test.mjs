@@ -24,3 +24,18 @@ test('streams bytes and rejects stale versions',async()=>{
  const res=await read('v1');assert.equal(res.status,200);assert.equal(res.headers.get('Content-Length'),'4');assert.deepEqual([...new Uint8Array(await res.arrayBuffer())],[1,2,3,4]);
  assert.equal((await read('old')).status,412);assert.equal((await read('v1','"stale"')).status,412);
 });
+
+test('nonempty keys of any length and characters authenticate exactly',async()=>{
+ for(const key of ['a','short','password!@#$%',' leading and trailing ','café 🔑','a'.repeat(512),'!'.repeat(1024)]){
+  const auth=value=>/^[A-Za-z0-9_-]+$/.test(value)?'Bearer '+value:'ArcadeKey '+Buffer.from(value,'utf8').toString('base64');
+  const current={...env,ARCADE_READ_TOKEN:key};
+  const list=authorization=>handleArcadeLibrary(req('list',{collection:'comics'},{Authorization:authorization}),current);
+  assert.equal((await list(auth(key))).status,200);
+  assert.equal((await list(auth(key+'x'))).status,401);
+  assert.equal((await list('')).status,401);
+  assert.equal((await handleArcadeLibrary(req('list',{collection:'comics'},{Authorization:auth(key)},'PUT'),current)).status,405);
+ }
+ for(const invalid of ['',undefined,env.USERNAME,env.PASSWORD]){
+  assert.equal((await handleArcadeLibrary(req('list',{collection:'comics'}),{...env,ARCADE_READ_TOKEN:invalid})).status,503);
+ }
+});
