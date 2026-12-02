@@ -849,37 +849,26 @@ async function handle_put(request: Request, bucket: R2Bucket): Promise<Response>
 	}
 
 	let body = await request.arrayBuffer();
-	await bucket.put(resource_path, body, {
+	let written = await bucket.put(resource_path, body, {
 		onlyIf: request.headers,
 		httpMetadata: request.headers,
 		customMetadata: getPreservedCustomMetadata(existing?.customMetadata),
 	});
+	if (written === null) {
+		return new Response('Precondition Failed', { status: 412 });
+	}
 	return existing === null ? new Response('', { status: 201 }) : new Response(null, { status: 204 });
 }
 
 async function handle_delete(request: Request, bucket: R2Bucket): Promise<Response> {
 	let resource_path = make_resource_path(request);
+	// The WebDAV root represents the entire bucket. Never allow deleting it.
+	if (resource_path === '') {
+		return new Response('Bucket root cannot be deleted', { status: 403 });
+	}
 	let lockResponse = await assertRecursiveDeletePermission(request, bucket, resource_path);
 	if (lockResponse !== null) {
 		return lockResponse;
-	}
-
-	if (resource_path === '') {
-		let r2_objects,
-			cursor: string | undefined = undefined;
-		do {
-			r2_objects = await bucket.list({ cursor: cursor });
-			let keys = r2_objects.objects.map((object) => object.key);
-			if (keys.length > 0) {
-				await bucket.delete(keys);
-			}
-
-			if (r2_objects.truncated) {
-				cursor = r2_objects.cursor;
-			}
-		} while (r2_objects.truncated);
-
-		return new Response(null, { status: 204 });
 	}
 
 	let resource = await bucket.head(resource_path);
@@ -1161,7 +1150,7 @@ async function handle_copy(request: Request, bucket: R2Bucket): Promise<Response
 	if (destination === null) {
 		return new Response('Bad Request', { status: 400 });
 	}
-	if (isSameOrDescendantPath(resource_path, destination)) {
+	if (destination === '' || resource_path === '' || isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
 	}
 	let lockResponse = await assertLockPermission(request, bucket, destination);
@@ -1262,7 +1251,8 @@ async function handle_move(request: Request, bucket: R2Bucket): Promise<Response
 	if (destination === null) {
 		return new Response('Bad Request', { status: 400 });
 	}
-	if (isSameOrDescendantPath(resource_path, destination)) {
+	// Reject moves onto an ancestor: the overwrite step would delete the source.
+	if (destination === '' || resource_path.startsWith(`${destination}/`) || isSameOrDescendantPath(resource_path, destination)) {
 		return new Response('Bad Request', { status: 400 });
 	}
 	let sourceLockResponse = await assertLockPermission(request, bucket, resource_path);
@@ -1595,6 +1585,9 @@ async function dispatch_handler(request: Request, bucket: R2Bucket): Promise<Res
 }
 
 function is_authorized(authorization_header: string, username: string, password: string): boolean {
+	if (!username || !password) {
+		return false;
+	}
 	const encoder = new TextEncoder();
 
 	const header = encoder.encode(authorization_header);
@@ -1607,6 +1600,14 @@ export default {
 	async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
 		const { bucket } = env;
 
+		// Fail closed until both runtime secrets are configured.
+		if (!env.USERNAME || !env.PASSWORD) {
+			return new Response('WebDAV credentials are not configured', {
+				status: 503,
+				headers: { 'Cache-Control': 'no-store' },
+			});
+		}
+
 		if (
 			request.method !== 'OPTIONS' &&
 			!is_authorized(request.headers.get('Authorization') ?? '', env.USERNAME, env.PASSWORD)
@@ -1615,11 +1616,13 @@ export default {
 				status: 401,
 				headers: {
 					'WWW-Authenticate': 'Basic realm="webdav"',
+					'Cache-Control': 'no-store',
 				},
 			});
 		}
 
 		let response: Response = await dispatch_handler(request, bucket);
+		response.headers.set('Cache-Control', 'private, no-store');
 
 		// Set CORS headers
 		response.headers.set('Access-Control-Allow-Origin', request.headers.get('Origin') ?? '*');
