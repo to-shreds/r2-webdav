@@ -1,0 +1,50 @@
+name: Read-only Arcade live diagnostic
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/diagnose-live-arcade.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Probe public endpoints without credentials
+        shell: bash
+        run: |
+          python - <<'PY'
+          import urllib.request, urllib.error, json
+          base = 'https://r2-webdav.jonathanjablon.workers.dev'
+          origin = 'https://to-shreds.github.io'
+          def request(url, method='GET', headers=None):
+              req = urllib.request.Request(url, method=method, headers=headers or {})
+              try:
+                  with urllib.request.urlopen(req, timeout=12) as r:
+                      return r.status, r.headers, r.read(200000)
+              except urllib.error.HTTPError as e:
+                  return e.code, e.headers, e.read(2000)
+          for label, path, method, headers in [
+              ('root', '/', 'GET', {}),
+              ('read route', '/__arcade_library/v1/list?collection=roms', 'GET', {'Origin': origin}),
+              ('read route preflight', '/__arcade_library/v1/list?collection=roms', 'OPTIONS', {'Origin': origin, 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization'}),
+          ]:
+              try:
+                  status, h, body = request(base + path, method, headers)
+                  print(label, 'HTTP', status, 'basic_challenge=', 'basic' in h.get('WWW-Authenticate','').lower(), 'cors=', h.get('Access-Control-Allow-Origin',''), 'methods=', h.get('Access-Control-Allow-Methods',''))
+                  if label == 'read route':
+                      print('known_response=', 'unauthorized' if body.strip() == b'Unauthorized' else 'not_configured' if body.strip() == b'Library access is not configured' else 'other')
+              except Exception as e:
+                  print(label, 'failed', type(e).__name__, str(e))
+          for path in ['offline-manifest.json', 'retro/r2-library.mjs']:
+              try:
+                  status, h, data = request(origin + '/arcade/' + path + '?r2diagnostic=1')
+                  print('Pages', path, 'HTTP', status)
+                  if path == 'offline-manifest.json' and status == 200:
+                      print('manifest version=', json.loads(data).get('version'))
+                  if path.endswith('.mjs') and status == 200:
+                      print('flexible key code=', b'ArcadeKey ' in data, 'old restriction=', b'{32,128}' in data)
+              except Exception as e:
+                  print('Pages', path, 'failed', type(e).__name__, str(e))
+          PY
