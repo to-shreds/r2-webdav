@@ -1,3 +1,7 @@
+# Read-only Arcade API merged (2026-12-02)
+
+Worker PR #1 merged at `716842a1f7f096af30b1730c750f0e63fd7bd5a9`. Read-only API source blob `1d8aeca4a5c1339c2978c2234a622955847233ef` was reread on main. Both [native API checks](https://github.com/to-shreds/r2-webdav/actions/runs/46829408337) and [upstream WebDAV litmus](https://github.com/to-shreds/r2-webdav/actions/runs/46829408318) passed on the PR head. The owner reports adding ARCADE_READ_TOKEN in Cloudflare. No secret value was requested or recorded. Cloudflare production deployment, actual authorization and R2 downloads are not independently verified; check the Worker's Deployments screen and test from the Arcade after its companion PR #18 is deployed. Existing WebDAV credentials and private bucket remain unchanged. Latest Arcade candidate 2.15.0-r2.2 fixes a status-text compatibility regression and tolerates streaming responses without Content-Length while validating final bytes. Its focused client and Comic Library checks passed; wider regression gates remain pending. Consult ProjectStatus and Arcade PR #18 for current readiness. Earlier handoff below is historical.
+
 # R2 WebDAV handoff
 
 Source: `to-shreds/r2-webdav`, main; fork of abersheeran/r2-webdav. Runtime source `src/index.ts` blob b6a8e45afa2854a66f79804d1fc91682f9df230c; config blob 1690e6b18921d0e65cf095ca0ba639c8a1952173. Setup in README. ProjectStatus: `projects/r2-webdav/STATUS.md`.
