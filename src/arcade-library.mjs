@@ -10,24 +10,44 @@ const ROM_FORMATS = Object.freeze({
   ps1:'chd pbp iso img zip 7z',playstation:'chd pbp iso img zip 7z',nds:'nds zip 7z',nintendods:'nds zip 7z',
   psp:'iso cso pbp zip 7z',atari:'a26 bin zip 7z',atari2600:'a26 bin zip 7z',arcade:'zip 7z',mame:'zip 7z',dos:'zip dosz iso'
 });
+// Folder names are compared case-insensitively; preserve original R2 object keys.
+// Sega ROMS is an explicit legacy root supported for the owner's existing library.
+const ROM_FOLDER_ALIASES = Object.freeze({
+  nintendo64:'n64',nintendoentertainmentsystem:'nes',supernintendo:'snes',
+  sega:'segamd',segaroms:'segamd',segagenesis:'segamd',
+  atari2600roms:'atari2600',playstation1:'psx',playstationportable:'psp',msdos:'dos'
+});
+function normalizeFolder(value){
+  const name=String(value||'').trim().toLowerCase().replace(/[ _-]+/g,'');
+  return Object.hasOwn(ROM_FOLDER_ALIASES,name)?ROM_FOLDER_ALIASES[name]:name;
+}
+function romLocation(parts){
+  if(parts[0]?.toLowerCase()==='roms'){
+    if(parts.length<3)return {reason:'missing console folder'};
+    const folder=normalizeFolder(parts[1]);
+    return Object.hasOwn(ROM_FORMATS,folder)?{folder}:{reason:'unrecognized console folder'};
+  }
+  if(String(parts[0]||'').trim().toLowerCase().replace(/[ _-]+/g,'')==='segaroms'&&parts.length>=2)return {folder:'segamd'};
+  return {reason:'outside supported ROM folders'};
+}
 export function allowedKey(key,collection) {
   if(typeof key!=='string'||key.length>1024||/[\u0000-\u001f\u007f\\]/.test(key))return false;
   const parts=key.split('/');
   if(parts.some(p=>!p||p.startsWith('.')))return false;
   const ext=/\.([^.]+)$/.exec(parts.at(-1))?.[1].toLowerCase();
-  if(collection==='roms' && parts[0]==='ROMs' && parts.length>=3){
-    const folder=parts[1].toLowerCase();
-    return Object.hasOwn(ROM_FORMATS,folder)&&ROM_FORMATS[folder].split(' ').includes(ext);
+  if(collection==='roms'){
+    const {folder}=romLocation(parts);
+    return Boolean(folder&&parts.at(-1).length<=255&&ROM_FORMATS[folder].split(' ').includes(ext));
   }
   return (collection==='comics'||collection==='books')&&key.startsWith(PREFIXES[collection])&&['cbz','pdf'].includes(ext);
 }
 function collectionFor(key){return Object.keys(PREFIXES).find(c=>allowedKey(key,c));}
 // A bounded metadata-only view of possible ROM folders, not file names.
-// Keep the normal catalog and file access rules unchanged.
+// Use the same folder classification as catalog discovery and file access.
 const ROM_EXTENSIONS = new Set(Object.values(ROM_FORMATS).flatMap(v=>v.split(' ')));
 function folderHint(value){
-  const normalized=value.toLowerCase().replace(/[ _-]/g,'');
-  return normalized==='roms'||normalized==='rom'||Object.hasOwn(ROM_FORMATS,normalized)||['nintendo64','nintendoentertainmentsystem','supernintendo','segagenesis','playstation1','playstationportable','msdos'].includes(normalized);
+  const normalized=normalizeFolder(value);
+  return normalized==='roms'||normalized==='rom'||Object.hasOwn(ROM_FORMATS,normalized);
 }
 function inspectRomLayout(objects){
   const folders=new Map();
@@ -47,14 +67,12 @@ function inspectRomLayout(objects){
     group.files++;
     const safeExt=/^[a-z0-9]{1,16}$/.test(ext)?ext:'(other or none)';
     group.extensions[safeExt]=(group.extensions[safeExt]||0)+1;
-    let reason;
+    let reason;const location=romLocation(parts);
     if(!Number.isSafeInteger(o.size)||o.size<=0)reason='empty file';
-    else if(parts[0]!=='ROMs')reason='outside exact ROMs/ prefix';
-    else if(parts.length<3)reason='missing console folder';
-    else if(!Object.hasOwn(ROM_FORMATS,parts[1].toLowerCase()))reason='unrecognized console folder';
-    else if(!ROM_FORMATS[parts[1].toLowerCase()].split(' ').includes(ext))reason='unsupported extension for console';
-    else if(!allowedKey(o.key,'roms'))reason='invalid or hidden path';
+    else if(location.reason)reason=location.reason;
+    else if(!ROM_FORMATS[location.folder].split(' ').includes(ext))reason='unsupported extension for console';
     else if(parts.at(-1).length>255)reason='filename too long for client';
+    else if(!allowedKey(o.key,'roms'))reason='invalid or hidden path';
     else group.eligible++;
     if(reason)group.excluded[reason]=(group.excluded[reason]||0)+1;
   }
@@ -87,7 +105,7 @@ function response(body,status=200,headers={}){
   return new Response(body,{status,headers:{'Access-Control-Allow-Origin':ORIGIN,
     'Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'Authorization, If-Match',
     'Access-Control-Expose-Headers':'Content-Length, ETag, X-Arcade-Auth-Result, X-Arcade-Revision, CF-Ray','Vary':'Origin',
-    'X-Arcade-Revision':'r2-layout-check-1',
+    'X-Arcade-Revision':'r2-flex-layout-1',
     'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...headers}});
 }
 function json(data,status=200){return response(JSON.stringify(data),status,{'Content-Type':'application/json; charset=utf-8'});}
@@ -113,7 +131,9 @@ export async function handleArcadeLibrary(request,env){
     if(!Object.hasOwn(PREFIXES,collection))return response('Unknown collection',400);
     const cursor=url.searchParams.get('cursor')||undefined;
     if(cursor&&cursor.length>4096)return response('Invalid cursor',400);
-    const result=await env.bucket.list({prefix:PREFIXES[collection],cursor,limit:250,include:['customMetadata']});
+    // R2 prefixes are case-sensitive. Scan metadata in bounded pages to find all
+    // ROM root spellings and the explicit legacy Sega root. Never return unrelated keys.
+    const result=await env.bucket.list({...(collection==='roms'?{}:{prefix:PREFIXES[collection]}),cursor,limit:250,include:['customMetadata']});
     const objects=result.objects.filter(o=>o.customMetadata?.resourcetype!=='<collection />'&&allowedKey(o.key,collection)&&Number.isSafeInteger(o.size)&&o.size>0)
       .map(o=>({key:o.key,size:o.size,etag:o.etag,version:o.version}));
     return json({version:1,objects,cursor:result.truncated?result.cursor:null});
