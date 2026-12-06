@@ -20,9 +20,9 @@ async function boundedJson(value,max=4096){
 function validRecord(r){return r?.v===1&&['pending','active','revoked'].includes(r.state)&&Number.isSafeInteger(r.createdAt)&&Number.isSafeInteger(r.expiresAt)&&typeof r.name==='string'&&r.name.length<=64;}
 async function getRecord(env,id){
  const o=await env.bucket.get(PREFIX+id);if(!o||!('body' in o))return null;
- try{const r=await boundedJson(o,2048);return validRecord(r)?r:null;}catch{return null;}
+ try{const r=await boundedJson(o,2048);return validRecord(r)&&typeof o.etag==='string'?{...r,etag:o.etag}:null;}catch{return null;}
 }
-async function putRecord(env,id,r){await env.bucket.put(PREFIX+id,JSON.stringify(r),{httpMetadata:{contentType:'application/json'}});}
+async function putRecord(env,id,r,prior=null){const {etag,...body}=r;return await env.bucket.put(PREFIX+id,JSON.stringify(body),{onlyIf:new Headers(prior?{'If-Match':'"'+prior.etag+'"'}:{'If-None-Match':'*'}),httpMetadata:{contentType:'application/json'}});}
 function nameFor(input){return typeof input==='string'&&input.trim()&&!/[\u0000-\u001f\u007f]/.test(input)?input.trim().slice(0,64):'Arcade device';}
 async function verifyTicket(ticket,fetchImpl){
  if(typeof ticket!=='string'||ticket.length>2048||!/^[-_A-Za-z0-9]+\.[-_A-Za-z0-9]{43}$/.test(ticket))return null;
@@ -61,11 +61,11 @@ export async function deviceRequest(request,env,action,{response,json,fetchImpl=
   const existing=await getRecord(env,data.id);
   if(action==='device-revoke'){
    // Keep a tombstone so replayed approval cannot resurrect a revoked device.
-   if(existing)await putRecord(env,data.id,{...existing,state:'revoked',expiresAt:Date.now()});
-   return json({revoked:true});
+   let record=existing;for(let i=0;i<4;i++){if(!record||record.state==='revoked')return json({revoked:true});if(await putRecord(env,data.id,{...record,state:'revoked',expiresAt:Date.now()},record))return json({revoked:true});record=await getRecord(env,data.id);}
+   return response('Device changed; retry revocation',409);
   }
   if(existing)return existing.state==='pending'&&existing.expiresAt>Date.now()?json({approved:true}):response('Start a new device connection',409);
-  await putRecord(env,data.id,{v:1,state:'pending',name:nameFor(data.name),createdAt:Date.now(),expiresAt:Date.now()+APPROVAL_MS});
+  if(!await putRecord(env,data.id,{v:1,state:'pending',name:nameFor(data.name),createdAt:Date.now(),expiresAt:Date.now()+APPROVAL_MS}))return response('Start a new device connection',409);
   return json({approved:true});
  }
  if(origin!==ORIGIN)return response('Not allowed',403);
@@ -77,6 +77,6 @@ export async function deviceRequest(request,env,action,{response,json,fetchImpl=
  if(r.expiresAt<=Date.now())return response('Connection expired',410);
  // Idempotent claim avoids losing authorization if the response was interrupted.
  // Same secret holder only. No master read token is read or returned.
- if(r.state==='pending')await putRecord(env,id,{...r,state:'active',expiresAt:Date.now()+DEVICE_MS});
+ if(r.state==='pending'&&!await putRecord(env,id,{...r,state:'active',expiresAt:Date.now()+DEVICE_MS},r)){const current=await getRecord(env,id);if(!current||current.state!=='active'||current.expiresAt<=Date.now())return response('Connection no longer authorized',409);}
  return json({token:'arcdev1_'+body.secret,deviceId:id});
 }
