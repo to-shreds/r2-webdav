@@ -1,0 +1,16 @@
+name: Read-only live TV pairing probe
+on:
+  push:
+    branches: [verify/tv-pair-live]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check new route, reject malformed unauthenticated proof without writes
+        run: |
+          code=$(curl -sS --max-time 10 -o /tmp/pair-response -w '%{http_code}' -H 'Origin: https://to-shreds.github.io' -H 'Content-Type: application/json' --data '{"secret":"invalid"}' 'https://r2-webdav.jonathanjablon.workers.dev/__arcade_library/v1/pair-claim')
+          printf 'HTTP %s\n' "$code"
+          test "$code" = 400
+          grep -q 'Invalid pairing proof' /tmp/pair-response
