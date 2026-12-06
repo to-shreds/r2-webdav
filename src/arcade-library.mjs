@@ -1,5 +1,6 @@
 // Private read-only Arcade file API. Pairing writes only short-lived approval markers.
 import {pairRequest,mirrorRequest} from './arcade-extra.mjs';
+import {isDeviceAction,deviceRequest,deviceAuthorized} from './device-auth.mjs';
 export const LIBRARY_ROUTE = '/__arcade_library/v1/';
 const ORIGIN = 'https://to-shreds.github.io';
 const PREFIXES = Object.freeze({roms:'ROMs/',comics:'Comics/',books:'Books/'});
@@ -112,17 +113,23 @@ function response(body,status=200,headers={}){
 function json(data,status=200){return response(JSON.stringify(data),status,{'Content-Type':'application/json; charset=utf-8'});}
 export async function handleArcadeLibrary(request,env){
   const url=new URL(request.url),origin=request.headers.get('Origin');
-  if(origin&&origin!==ORIGIN)return response('Origin not allowed',403);
   const action=url.pathname.slice(LIBRARY_ROUTE.length);
+  if(isDeviceAction(action)){
+    if(request.method==='OPTIONS')return origin===ORIGIN?response(null,204):response('Origin not allowed',403);
+    return deviceRequest(request,env,action,{response,json});
+  }
+  if(origin&&origin!==ORIGIN)return response('Origin not allowed',403);
   const pairing=action==='pair-approve'||action==='pair-claim';
   if(request.method==='OPTIONS')return response(null,204);
   if(pairing?request.method!=='POST':request.method!=='GET')return response('Read-only library',405,{Allow:pairing?'POST, OPTIONS':'GET, OPTIONS'});
   const token=env.ARCADE_READ_TOKEN;
-  if(!validToken(token)||token===env.PASSWORD||token===env.USERNAME)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});
+  const configured=validToken(token)&&token!==env.PASSWORD&&token!==env.USERNAME;
   const auth=request.headers.get('Authorization');
-  if(pairing)return pairRequest(request,env,action,{response,json,authenticated:matchesAuthorization(auth,token)});
+  if(pairing){if(!configured)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});return pairRequest(request,env,action,{response,json,authenticated:matchesAuthorization(auth,token)});}
+  const device=typeof auth==='string'&&/^Bearer arcdev1_[a-f0-9]{64}$/i.test(auth);
+  if(!device&&!configured)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});
   if(!auth)return response('Unauthorized',401,{'X-Arcade-Auth-Result':'missing-header'});
-  if(!matchesAuthorization(auth,token))return response('Unauthorized',401,{'X-Arcade-Auth-Result':'key-rejected'});
+  if(device?!(await deviceAuthorized(request,env)):!matchesAuthorization(auth,token))return response('Unauthorized',401,{'X-Arcade-Auth-Result':'key-rejected'});
   if(action==='mirror-list'||action==='mirror-file')return mirrorRequest(request,env,action,{response,json,allowedKey});
   if(action==='layout'){
     const cursor=url.searchParams.get('cursor')||undefined;
