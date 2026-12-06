@@ -53,3 +53,9 @@ Use [litmus](https://github.com/notroj/litmus) to test.
 
 GitHub Actions runs the `basic`, `copymove`, `props`, and `locks` litmus suites against `wrangler dev --local`.
 The `http` suite is currently excluded because local Workers runs still time out on the interim `Expect: 100-continue` response check.
+
+## Optional private GitHub ROM mirror and TV setup
+
+Keep commercial game files in private storage. For a private repository you control and are authorized to copy into, place ROM files in their console folders and a small `ROMs/mirror.json` index: `{"version":1,"files":[{"key":"ROMS/N64/Your File.z64","path":"ROMs/N64/Your File.z64","size":123,"sha256":"<exact SHA-256>"}]}`. The key is the original R2 key, not a normalized title. The path must retain the exact file name and be a permitted ROM path. Set Worker runtime ARCADE_GITHUB_REPO to the private to-shreds repository, ARCADE_GITHUB_REF to the exact commit SHA, and ARCADE_GITHUB_TOKEN to a fine-grained Contents: read-only token restricted to that repo. Never put this token in the app, browser, public GitHub, or chat. The API reads only pinned, manifest-listed files and the device independently verifies checksums. Absent configuration leaves existing R2 behavior unchanged. No ROM bytes are written or removed by these routes.
+
+TV connection uses a five-minute phone-approved challenge with a 256-bit secret held only by the TV. A successful claim stores the existing read-only key locally on the device, so it reconnects automatically. No key appears in the pairing QR, URL, GitHub or approval marker. Pairing approval is the only new write: a small marker under __arcade_device_pairing/, deleted on claim. For abandoned approvals configure an R2 lifecycle rule on that exact prefix (e.g. one day). Keep ROM, comic and WebDAV access authenticated. Actual Cloudflare deployment must be verified before relying on pairing.

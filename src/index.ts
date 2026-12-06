@@ -19,6 +19,9 @@ export interface Env {
 	USERNAME: string;
 	PASSWORD: string;
 	ARCADE_READ_TOKEN?: string;
+	ARCADE_GITHUB_REPO?: string;
+	ARCADE_GITHUB_REF?: string;
+	ARCADE_GITHUB_TOKEN?: string;
 }
 
 async function* listAll(bucket: R2Bucket, prefix: string, isRecursive: boolean = false) {

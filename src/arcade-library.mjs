@@ -1,4 +1,5 @@
-// Private read-only Arcade API. No WebDAV credentials or write methods here.
+// Private read-only Arcade file API. Pairing writes only short-lived approval markers.
+import {pairRequest,mirrorRequest} from './arcade-extra.mjs';
 export const LIBRARY_ROUTE = '/__arcade_library/v1/';
 const ORIGIN = 'https://to-shreds.github.io';
 const PREFIXES = Object.freeze({roms:'ROMs/',comics:'Comics/',books:'Books/'});
@@ -103,7 +104,7 @@ function matchesAuthorization(header,key){
 }
 function response(body,status=200,headers={}){
   return new Response(body,{status,headers:{'Access-Control-Allow-Origin':ORIGIN,
-    'Access-Control-Allow-Methods':'GET, OPTIONS','Access-Control-Allow-Headers':'Authorization, If-Match',
+    'Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Authorization, If-Match, Content-Type',
     'Access-Control-Expose-Headers':'Content-Length, ETag, X-Arcade-Auth-Result, X-Arcade-Revision, CF-Ray','Vary':'Origin',
     'X-Arcade-Revision':'r2-flex-layout-1',
     'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff',...headers}});
@@ -112,14 +113,17 @@ function json(data,status=200){return response(JSON.stringify(data),status,{'Con
 export async function handleArcadeLibrary(request,env){
   const url=new URL(request.url),origin=request.headers.get('Origin');
   if(origin&&origin!==ORIGIN)return response('Origin not allowed',403);
+  const action=url.pathname.slice(LIBRARY_ROUTE.length);
+  const pairing=action==='pair-approve'||action==='pair-claim';
   if(request.method==='OPTIONS')return response(null,204);
-  if(request.method!=='GET')return response('Read-only library',405,{Allow:'GET, OPTIONS'});
+  if(pairing?request.method!=='POST':request.method!=='GET')return response('Read-only library',405,{Allow:pairing?'POST, OPTIONS':'GET, OPTIONS'});
   const token=env.ARCADE_READ_TOKEN;
   if(!validToken(token)||token===env.PASSWORD||token===env.USERNAME)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});
   const auth=request.headers.get('Authorization');
+  if(pairing)return pairRequest(request,env,action,{response,json,authenticated:matchesAuthorization(auth,token)});
   if(!auth)return response('Unauthorized',401,{'X-Arcade-Auth-Result':'missing-header'});
   if(!matchesAuthorization(auth,token))return response('Unauthorized',401,{'X-Arcade-Auth-Result':'key-rejected'});
-  const action=url.pathname.slice(LIBRARY_ROUTE.length);
+  if(action==='mirror-list'||action==='mirror-file')return mirrorRequest(request,env,action,{response,json,allowedKey});
   if(action==='layout'){
     const cursor=url.searchParams.get('cursor')||undefined;
     if(cursor&&cursor.length>4096)return response('Invalid cursor',400);
