@@ -18,10 +18,11 @@ async function boundedJson(value,max=4096){
  return JSON.parse(new TextDecoder().decode(result));
 }
 function validRecord(r){return r?.v===1&&['pending','active','revoked'].includes(r.state)&&Number.isSafeInteger(r.createdAt)&&Number.isSafeInteger(r.expiresAt)&&typeof r.name==='string'&&r.name.length<=64;}
-async function getRecord(env,id){
- const o=await env.bucket.get(PREFIX+id);if(!o||!('body' in o))return null;
+async function readRecord(o){
+ if(!o||!('body' in o))return null;
  try{const r=await boundedJson(o,2048);return validRecord(r)&&typeof o.etag==='string'?{...r,etag:o.etag}:null;}catch{return null;}
 }
+async function getRecord(env,id){return readRecord(await env.bucket.get(PREFIX+id));}
 async function putRecord(env,id,r,prior=null){const {etag,...body}=r;return await env.bucket.put(PREFIX+id,JSON.stringify(body),{onlyIf:new Headers(prior?{'If-Match':'"'+prior.etag+'"'}:{'If-None-Match':'*'}),httpMetadata:{contentType:'application/json'}});}
 function nameFor(input){return typeof input==='string'&&input.trim()&&!/[\u0000-\u001f\u007f]/.test(input)?input.trim().slice(0,64):'Arcade device';}
 async function verifyTicket(ticket,fetchImpl){
@@ -29,7 +30,9 @@ async function verifyTicket(ticket,fetchImpl){
  let r;
  try{
   if(typeof AbortSignal.timeout!=='function')return {reason:'authority-timeout-unavailable'};
-  r=await fetchImpl(VERIFY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket}),redirect:'error',signal:AbortSignal.timeout(8000)});
+  // Manual is supported by this Worker's compatibility date and never forwards
+  // a signed approval to a redirect destination. Reject every non-2xx below.
+  r=await fetchImpl(VERIFY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket}),redirect:'manual',signal:AbortSignal.timeout(8000)});
  }catch(error){return {reason:error?.name==='TimeoutError'||error?.name==='AbortError'?'authority-timeout':error?.name==='TypeError'?'authority-request-type-error':'authority-request-failed'};}
  if(!r.ok)return {reason:'authority-http-'+r.status};
  try{const data=await boundedJson(r,4096);return data?.ok===true&&data.aud==='arcade-device-v1'?{data}:{reason:'authority-invalid-response'};}catch{return {reason:'authority-invalid-json'};}
@@ -40,6 +43,25 @@ export async function deviceAuthorized(request,env){
  const token=DEVICE.exec(m[1]);if(!token)return false;
  const r=await getRecord(env,await deviceHash(token[1]));
  return Boolean(r&&r.state==='active'&&r.expiresAt>Date.now());
+}
+async function claimDevice(secret,env,{response,json}){
+ const id=await deviceHash(secret),object=await env.bucket.get(PREFIX+id);
+ // Only an absent central record may fall back to the older pairing protocol.
+ // A malformed, expired, or revoked central record must fail closed.
+ if(!object)return null;
+ const r=await readRecord(object);
+ if(!r||r.state==='revoked')return response('Connection no longer authorized',403);
+ if(r.expiresAt<=Date.now())return response('Connection expired',410);
+ // Idempotent claim avoids losing authorization if the response was interrupted.
+ // Same secret holder only. No master read token is read or returned.
+ if(r.state==='pending'&&!await putRecord(env,id,{...r,state:'active',expiresAt:Date.now()+DEVICE_MS},r)){const current=await getRecord(env,id);if(!current||current.state!=='active'||current.expiresAt<=Date.now())return response('Connection no longer authorized',409);}
+ return json({token:'arcdev1_'+secret,deviceId:id});
+}
+// Older installed clients poll pair-claim. They can receive the same scoped
+// device token after a normal portal approval without an APK replacement.
+export async function claimPortalPair(secret,env,{response,json}){
+ if(!HEX.test(secret||''))return response('Invalid device proof',400);
+ return claimDevice(secret,env,{response,json});
 }
 export async function deviceRequest(request,env,action,{response,json,fetchImpl=fetch}){
  if(request.method!=='POST')return response('Method not allowed',405,{Allow:'POST, OPTIONS'});
@@ -74,11 +96,5 @@ export async function deviceRequest(request,env,action,{response,json,fetchImpl=
  if(action==='device-status')return (await deviceAuthorized(request,env))?json({connected:true}):response('Device not authorized',401);
  let body;try{body=await boundedJson(request,1024);}catch{return response('Invalid device proof',400);}
  if(!HEX.test(body?.secret||''))return response('Invalid device proof',400);
- const id=await deviceHash(body.secret),r=await getRecord(env,id);
- if(!r||r.state==='revoked')return response('Waiting for approval',404);
- if(r.expiresAt<=Date.now())return response('Connection expired',410);
- // Idempotent claim avoids losing authorization if the response was interrupted.
- // Same secret holder only. No master read token is read or returned.
- if(r.state==='pending'&&!await putRecord(env,id,{...r,state:'active',expiresAt:Date.now()+DEVICE_MS},r)){const current=await getRecord(env,id);if(!current||current.state!=='active'||current.expiresAt<=Date.now())return response('Connection no longer authorized',409);}
- return json({token:'arcdev1_'+body.secret,deviceId:id});
+ return await claimDevice(body.secret,env,{response,json})||response('Waiting for approval',404);
 }

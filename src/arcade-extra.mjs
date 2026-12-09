@@ -1,4 +1,5 @@
 // Optional private GitHub ROM mirror and one-time TV setup. No write access to ROMs.
+import {claimPortalPair} from './device-auth.mjs';
 const ORIGIN='https://to-shreds.github.io';
 const HEX=/^[a-f0-9]{64}$/;
 const PAIR_PREFIX='__arcade_device_pairing/';
@@ -13,7 +14,7 @@ async function boundedJson(request,max=1024){
  return JSON.parse(new TextDecoder().decode(bytes));
 }
 async function digest(value){return [...new Uint8Array(await crypto.subtle.digest('SHA-256',text.encode(value)))].map(x=>x.toString(16).padStart(2,'0')).join('');}
-export async function pairRequest(request,env,action,{response,json,authenticated}){
+export async function pairRequest(request,env,action,{response,json,authenticated,configured=false}){
  if(request.method!=='POST'||request.headers.get('Origin')!==ORIGIN)return response('Not allowed',403);
  let data;try{data=await boundedJson(request);}catch{return response('Invalid pairing data',400);}
  if(action==='pair-approve'){
@@ -24,6 +25,9 @@ export async function pairRequest(request,env,action,{response,json,authenticate
   return json({approved:true});
  }
  if(!HEX.test(data?.secret||''))return response('Invalid pairing proof',400);
+ const central=await claimPortalPair(data.secret,env,{response,json});
+ if(central)return central;
+ if(!configured)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});
  const key=PAIR_PREFIX+await digest(data.secret);
  const record=await env.bucket.get(key);
  if(!record||!('body' in record))return response('Waiting for phone approval',404);
@@ -47,7 +51,9 @@ function githubPath(path){
 }
 async function github(config,path,fetchImpl=fetch){
  const url=new URL('https://api.github.com/repos/'+config.repo+'/contents/'+githubPath(path));url.searchParams.set('ref',config.ref);
- return fetchImpl(url.href,{headers:{Authorization:'Bearer '+config.token,Accept:'application/vnd.github.raw+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'Arcade-private-library'},redirect:'error'});
+ // Do not follow redirects with the private repository credential. The caller
+ // rejects non-2xx responses; manual works with the pinned Worker runtime.
+ return fetchImpl(url.href,{headers:{Authorization:'Bearer '+config.token,Accept:'application/vnd.github.raw+json','X-GitHub-Api-Version':'2022-11-28','User-Agent':'Arcade-private-library'},redirect:'manual'});
 }
 export function validateMirrorManifest(data,allowedKey){
  if(data?.version!==1||!Array.isArray(data.files)||data.files.length>500)throw Error('Invalid mirror index');
