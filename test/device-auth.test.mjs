@@ -3,7 +3,7 @@ import {deviceHash,deviceRequest,deviceAuthorized} from '../src/device-auth.mjs'
 import {handleArcadeLibrary,LIBRARY_ROUTE} from '../src/arcade-library.mjs';
 const records=new Map(),secret='a'.repeat(64),id=await deviceHash(secret),token='arcdev1_'+secret,portal='https://jon-apps-index.vercel.app',arcade='https://to-shreds.github.io';
 let version=0;const etags=new Map();const env={bucket:{put:async(k,v,options)=>{const c=options?.onlyIf;if(c?.get('If-None-Match')==='*'&&records.has(k))return null;if(c?.get('If-Match')&&c.get('If-Match')!=='"'+etags.get(k)+'"')return null;records.set(k,v);etags.set(k,String(++version));return {etag:etags.get(k)};},get:async k=>records.has(k)?Object.assign(new Response(records.get(k)),{etag:etags.get(k)}):null,list:async({prefix})=>({objects:[...records.keys()].filter(k=>!prefix||k.startsWith(prefix)).map(key=>({key})),truncated:false})}};
-const response=(body,status=200)=>new Response(body,{status}),json=data=>response(JSON.stringify(data));
+const response=(body,status=200,headers={})=>new Response(body,{status,headers}),json=data=>response(JSON.stringify(data));
 let approved={ok:true,aud:'arcade-device-v1',action:'device-approve',id,name:'Living Room TV',exp:Date.now()+30000};
 const fetchImpl=async(url,options)=>{assert.equal(url,portal+'/api/device-verify');assert.equal(options.redirect,'error');assert.equal(options.method,'POST');return json(approved);};
 const request=(action,body,origin=arcade,auth)=>new Request('https://example.workers.dev'+LIBRARY_ROUTE+action,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(auth?{Authorization:auth}:{})},body:JSON.stringify(body)});
@@ -31,6 +31,23 @@ test('signed action and expiration enforced',async()=>{
  approved={...approved,action:'device-approve',exp:Date.now()-1};assert.equal((await call('device-approve',{ticket},portal)).status,401);
  assert.equal((await call('device-claim',{secret:'short'})).status,400);
  assert.equal((await call('device-claim',{secret},'https://other.example')).status,403);
+});
+
+test('authority failures expose bounded reasons without ticket or response contents',async()=>{
+ const scenarios=[
+  [async()=>new Response('private upstream detail',{status:403}),'authority-http-403'],
+  [async()=>{throw new TypeError('private network detail');},'authority-request-type-error'],
+  [async()=>{throw new DOMException('private timeout detail','TimeoutError');},'authority-timeout'],
+  [async()=>new Response('private non-JSON body'),'authority-invalid-json'],
+  [async()=>new Response(JSON.stringify({ok:true,aud:'different'})),'authority-invalid-response']
+ ];
+ for(const [upstream,reason] of scenarios){
+  const r=await deviceRequest(request('device-list',{ticket},portal),env,'device-list',{response,json,fetchImpl:upstream});
+  assert.equal(r.status,401);assert.equal(r.headers.get('X-Arcade-Auth-Result'),reason);assert.equal(await r.text(),'Unauthorized');
+  assert.ok(!JSON.stringify([...r.headers]).includes(ticket));assert.ok(!JSON.stringify([...r.headers]).includes('private'));
+ }
+ const invalid=await deviceRequest(request('device-list',{ticket:'bad'},portal),env,'device-list',{response,json,fetchImpl:()=>{throw Error('must not fetch');}});
+ assert.equal(invalid.headers.get('X-Arcade-Auth-Result'),'invalid-ticket');
 });
 
 test('revocation during claim cannot reactivate a device',async()=>{
