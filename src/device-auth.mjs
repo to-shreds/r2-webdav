@@ -25,12 +25,14 @@ async function getRecord(env,id){
 async function putRecord(env,id,r,prior=null){const {etag,...body}=r;return await env.bucket.put(PREFIX+id,JSON.stringify(body),{onlyIf:new Headers(prior?{'If-Match':'"'+prior.etag+'"'}:{'If-None-Match':'*'}),httpMetadata:{contentType:'application/json'}});}
 function nameFor(input){return typeof input==='string'&&input.trim()&&!/[\u0000-\u001f\u007f]/.test(input)?input.trim().slice(0,64):'Arcade device';}
 async function verifyTicket(ticket,fetchImpl){
- if(typeof ticket!=='string'||ticket.length>2048||!/^[-_A-Za-z0-9]+\.[-_A-Za-z0-9]{43}$/.test(ticket))return null;
+ if(typeof ticket!=='string'||ticket.length>2048||!/^[-_A-Za-z0-9]+\.[-_A-Za-z0-9]{43}$/.test(ticket))return {reason:'invalid-ticket'};
+ let r;
  try{
-  const r=await fetchImpl(VERIFY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket}),redirect:'error',signal:AbortSignal.timeout(8000)});
-  if(!r.ok)return null;const data=await boundedJson(r,4096);
-  return data?.ok===true&&data.aud==='arcade-device-v1'?data:null;
- }catch{return null;}
+  if(typeof AbortSignal.timeout!=='function')return {reason:'authority-timeout-unavailable'};
+  r=await fetchImpl(VERIFY,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket}),redirect:'error',signal:AbortSignal.timeout(8000)});
+ }catch(error){return {reason:error?.name==='TimeoutError'||error?.name==='AbortError'?'authority-timeout':error?.name==='TypeError'?'authority-request-type-error':'authority-request-failed'};}
+ if(!r.ok)return {reason:'authority-http-'+r.status};
+ try{const data=await boundedJson(r,4096);return data?.ok===true&&data.aud==='arcade-device-v1'?{data}:{reason:'authority-invalid-response'};}catch{return {reason:'authority-invalid-json'};}
 }
 export async function deviceAuthorized(request,env){
  const m=/^Bearer (arcdev1_[a-f0-9]{64})$/i.exec(request.headers.get('Authorization')||'');
@@ -45,8 +47,8 @@ export async function deviceRequest(request,env,action,{response,json,fetchImpl=
  if(ADMIN.has(action)){
   if(origin&&origin!==PORTAL)return response('Not allowed',403);
   let body;try{body=await boundedJson(request);}catch{return response('Invalid device request',400);}
-  const data=await verifyTicket(body?.ticket,fetchImpl);
-  if(!data||data.action!==action||!Number.isSafeInteger(data.exp)||data.exp<=Date.now()||data.exp>Date.now()+60000)return response('Unauthorized',401);
+  const verified=await verifyTicket(body?.ticket,fetchImpl),data=verified.data;
+  if(!data||data.action!==action||!Number.isSafeInteger(data.exp)||data.exp<=Date.now()||data.exp>Date.now()+60000)return response('Unauthorized',401,{'X-Arcade-Auth-Result':verified.reason||'invalid-ticket-claims'});
   if(action==='device-list'){
    const result=await env.bucket.list({prefix:PREFIX,limit:1000});
    if(result.truncated)return response('Device list too large',503);
