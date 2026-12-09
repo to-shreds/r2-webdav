@@ -125,7 +125,7 @@ export async function handleArcadeLibrary(request,env){
   const token=env.ARCADE_READ_TOKEN;
   const configured=validToken(token)&&token!==env.PASSWORD&&token!==env.USERNAME;
   const auth=request.headers.get('Authorization');
-  if(pairing){if(!configured)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});return pairRequest(request,env,action,{response,json,authenticated:matchesAuthorization(auth,token)});}
+  if(pairing){if(action==='pair-approve'&&!configured)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});return pairRequest(request,env,action,{response,json,configured,authenticated:configured&&matchesAuthorization(auth,token)});}
   const device=typeof auth==='string'&&/^Bearer arcdev1_[a-f0-9]{64}$/i.test(auth);
   if(!device&&!configured)return response('Library access is not configured',503,{'X-Arcade-Auth-Result':'not-configured'});
   if(!auth)return response('Unauthorized',401,{'X-Arcade-Auth-Result':'missing-header'});

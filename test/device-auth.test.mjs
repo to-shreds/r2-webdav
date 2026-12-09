@@ -5,7 +5,7 @@ const records=new Map(),secret='a'.repeat(64),id=await deviceHash(secret),token=
 let version=0;const etags=new Map();const env={bucket:{put:async(k,v,options)=>{const c=options?.onlyIf;if(c?.get('If-None-Match')==='*'&&records.has(k))return null;if(c?.get('If-Match')&&c.get('If-Match')!=='"'+etags.get(k)+'"')return null;records.set(k,v);etags.set(k,String(++version));return {etag:etags.get(k)};},get:async k=>records.has(k)?Object.assign(new Response(records.get(k)),{etag:etags.get(k)}):null,list:async({prefix})=>({objects:[...records.keys()].filter(k=>!prefix||k.startsWith(prefix)).map(key=>({key})),truncated:false})}};
 const response=(body,status=200,headers={})=>new Response(body,{status,headers}),json=data=>response(JSON.stringify(data));
 let approved={ok:true,aud:'arcade-device-v1',action:'device-approve',id,name:'Living Room TV',exp:Date.now()+30000};
-const fetchImpl=async(url,options)=>{assert.equal(url,portal+'/api/device-verify');assert.equal(options.redirect,'error');assert.equal(options.method,'POST');return json(approved);};
+const fetchImpl=async(url,options)=>{assert.equal(url,portal+'/api/device-verify');assert.equal(options.redirect,'manual');assert.equal(options.method,'POST');return json(approved);};
 const request=(action,body,origin=arcade,auth)=>new Request('https://example.workers.dev'+LIBRARY_ROUTE+action,{method:'POST',headers:{Origin:origin,'Content-Type':'application/json',...(auth?{Authorization:auth}:{})},body:JSON.stringify(body)});
 const call=(action,body,origin,auth)=>deviceRequest(request(action,body,origin,auth),env,action,{response,json,fetchImpl});
 const ticket='a'.repeat(50)+'.'+'b'.repeat(43);
@@ -50,8 +50,47 @@ test('authority failures expose bounded reasons without ticket or response conte
  assert.equal(invalid.headers.get('X-Arcade-Auth-Result'),'invalid-ticket');
 });
 
+test('authority redirects never authorize or forward the signed ticket',async()=>{
+ for(const status of [301,302,303,307,308]){
+  let calls=0;const upstream=async(url,options)=>{
+   calls++;assert.equal(url,portal+'/api/device-verify');assert.equal(options.redirect,'manual');
+   return new Response(JSON.stringify({ok:true,aud:'arcade-device-v1',action:'device-list',exp:Date.now()+30000}),{status,headers:{Location:'https://untrusted.example/collect'}});
+  };
+  const r=await deviceRequest(request('device-list',{ticket},portal),env,'device-list',{response,json,fetchImpl:upstream});
+  assert.equal(r.status,401);assert.equal(r.headers.get('X-Arcade-Auth-Result'),'authority-http-'+status);assert.equal(calls,1);
+ }
+});
+
 test('revocation during claim cannot reactivate a device',async()=>{
  const proof='c'.repeat(64),device=await deviceHash(proof);approved={...approved,action:'device-approve',id:device,exp:Date.now()+30000};assert.equal((await call('device-approve',{ticket},portal)).status,200);
  const original=env.bucket.put;let once=true;env.bucket.put=async(k,v,o)=>{if(once&&JSON.parse(v).state==='active'){once=false;const current=JSON.parse(records.get(k));await original(k,JSON.stringify({...current,state:'revoked',expiresAt:Date.now()}),{onlyIf:new Headers({'If-Match':'"'+etags.get(k)+'"'})});}return original(k,v,o);};
  try{assert.equal((await call('device-claim',{secret:proof})).status,409);assert.equal(await deviceAuthorized(request('device-status',{},arcade,'Bearer arcdev1_'+proof),env),false);}finally{env.bucket.put=original;}
+});
+
+test('old TV pairing claims a portal-approved scoped credential and preserves revocation',async()=>{
+ const proof='d'.repeat(64),device=await deviceHash(proof),legacyKey='__arcade_device_pairing/'+device;
+ approved={...approved,action:'device-approve',id:device,exp:Date.now()+30000};
+ assert.equal((await call('device-approve',{ticket},portal)).status,200);
+ const legacy=()=>handleArcadeLibrary(request('pair-claim',{secret:proof}),env);
+ const first=await legacy();assert.equal(first.status,200);
+ assert.deepEqual(await first.json(),{token:'arcdev1_'+proof,deviceId:device});
+ assert.deepEqual(await(await legacy()).json(),{token:'arcdev1_'+proof,deviceId:device});
+ const read=new Request('https://example.workers.dev'+LIBRARY_ROUTE+'list?collection=roms',{headers:{Authorization:'Bearer arcdev1_'+proof,Origin:arcade}});
+ assert.equal((await handleArcadeLibrary(read,env)).status,200);
+ approved={...approved,action:'device-revoke'};assert.equal((await call('device-revoke',{ticket},portal)).status,200);
+ records.set(legacyKey,JSON.stringify({expiresAt:Date.now()+30000}));
+ assert.equal((await legacy()).status,403);assert.ok(records.has(legacyKey));
+ assert.equal((await handleArcadeLibrary(read,env)).status,401);
+ assert.equal((await handleArcadeLibrary(request('pair-claim',{secret:proof},'https://evil.example'),env)).status,403);
+});
+
+test('old TV claim cannot fall through from expired or malformed central authorization',async()=>{
+ for(const [proof,value,status] of [
+  ['e'.repeat(64),JSON.stringify({v:1,state:'pending',name:'Expired',createdAt:Date.now()-600000,expiresAt:Date.now()-1}),410],
+  ['f'.repeat(64),'invalid',403]
+ ]){
+  const device=await deviceHash(proof),key='__arcade_device_auth/v1/'+device,legacyKey='__arcade_device_pairing/'+device;
+  await env.bucket.put(key,value,{});records.set(legacyKey,JSON.stringify({expiresAt:Date.now()+30000}));
+  assert.equal((await handleArcadeLibrary(request('pair-claim',{secret:proof}),env)).status,status);assert.ok(records.has(legacyKey));
+ }
 });

@@ -34,7 +34,7 @@ const response=(body,status=200,headers={})=>new Response(body,{status,headers})
 const json=x=>response(JSON.stringify(x),200,{'Content-Type':'application/json'});
 function req(action,key=item.key,version='github-'+'b'.repeat(40)){const url=new URL('https://example.workers.dev'+LIBRARY_ROUTE+action);url.searchParams.set('key',key);url.searchParams.set('version',version);return new Request(url,{headers:{'If-Match':'"'+item.sha256+'"'}});}
 test('private mirror only reads a pinned, manifest-listed object; absent configuration is harmless',async()=>{
- let calls=[];const fetchImpl=async(url,opts)=>{calls.push(url);assert.equal(opts.redirect,'error');assert.equal(opts.headers.Authorization,'Bearer github-private-token');assert.equal(new URL(url).searchParams.get('ref'),'b'.repeat(40));return url.includes('mirror.json')?json({version:1,files:[item]}):response(bytes,200,{'Content-Length':'4'});};
+ let calls=[];const fetchImpl=async(url,opts)=>{calls.push(url);assert.equal(opts.redirect,'manual');assert.equal(opts.headers.Authorization,'Bearer github-private-token');assert.equal(new URL(url).searchParams.get('ref'),'b'.repeat(40));return url.includes('mirror.json')?json({version:1,files:[item]}):response(bytes,200,{'Content-Length':'4'});};
  const args={response,json,allowedKey,fetchImpl};
  assert.deepEqual(await (await mirrorRequest(req('mirror-list'),env,'mirror-list',args)).json(),{version:1,configured:false,objects:[]});assert.equal(calls.length,0);
  const list=await (await mirrorRequest(req('mirror-list'),mirrorEnv,'mirror-list',args)).json();assert.equal(list.objects[0].source,'github-private');assert.equal(list.objects[0].sha256,item.sha256);assert.ok(!JSON.stringify(list).includes('github-private-token'));
@@ -44,4 +44,12 @@ test('private mirror only reads a pinned, manifest-listed object; absent configu
  assert.equal(calls.filter(s=>s.includes('Owned%20Game.z64')).length,1);
  assert.throws(()=>validateMirrorManifest({version:1,files:[{...item,path:'../../secret'}]},allowedKey));
  assert.throws(()=>validateMirrorManifest({version:1,files:[item,item]},allowedKey));
+});
+
+test('private mirror rejects redirects without forwarding the repository credential',async()=>{
+ for(const status of [301,302,303,307,308]){
+  let calls=0;const fetchImpl=async(url,options)=>{calls++;assert.equal(new URL(url).host,'api.github.com');assert.equal(options.redirect,'manual');return new Response(null,{status,headers:{Location:'https://untrusted.example/collect'}});};
+  const r=await mirrorRequest(req('mirror-list'),mirrorEnv,'mirror-list',{response,json,allowedKey,fetchImpl});
+  assert.equal(r.status,502);assert.equal(calls,1);assert.equal(await r.text(),'Private GitHub mirror unavailable');
+ }
 });
